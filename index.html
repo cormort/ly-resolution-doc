@@ -631,6 +631,8 @@ label{cursor:pointer}
     <div class="source-bar">
       <label class="year-field">預算年度：中華民國 <input id="year" type="text" value="115" aria-label="預算年度"> 年度</label>
       <button class="secondary" type="button" id="pickFileBtn">選擇檔案</button>
+      <button class="secondary" type="button" data-example="7883-3中華民國115年度中央政府總預算案審查總報告（修正本）（第三冊）.pdf">範例：單位預算</button>
+      <button class="secondary" type="button" data-example="7835-1中華民國114年度中央政府總預算案附屬單位預算營業及非營業部分案審查總報告（修正本）（下冊）.pdf">範例：附屬單位預算</button>
     </div>
     <div id="fileChips" class="file-chips" hidden></div>
     <div id="loadStatusWrap" class="status-box" hidden>
@@ -1448,6 +1450,18 @@ async function handleSelectedFile(list) {
 
 $('file').addEventListener('change', e => handleSelectedFile(e.target.files));
 $('pickFileBtn').addEventListener('click', () => { if (!busy) $('file').click(); });
+document.querySelectorAll('[data-example]').forEach(btn => btn.addEventListener('click', async () => {
+  if (busy) return;
+  const name = btn.dataset.example;
+  try {
+    setLoadStatus('下載範例檔中…');
+    const r = await fetch('examples/' + encodeURIComponent(name));
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    await handleSelectedFile([new File([await r.blob()], name, { type: 'application/pdf' })]);
+  } catch (err) {
+    setLoadStatus('範例檔載入失敗（離線開啟時請改用線上版）：' + err.message, { isError: true });
+  }
+}));
 const dropzone = $('dropzone');
 dropzone.addEventListener('click', () => { if (!busy) $('file').click(); });
 dropzone.addEventListener('keydown', e => {

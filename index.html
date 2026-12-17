@@ -769,9 +769,13 @@ body[data-tab="big"] #stepper{display:none}
   </div>
   <p class="hint hint-top">依已載入的附屬單位預算審查總報告（可多選各委員會分冊）直接產生大表：各基金及國營事業「預算案編列數」「委員會（分組審查）增減(-)數」（千元），主管小計、合計、審查結果及彙總表均為公式。「配合總預算」「朝野協商」欄，以及營業部分「國庫現金增減資」「股息紅利」（報告未載）留空待填。亦可上傳人工表比對兩項數字。</p>
   <div class="row">
-    <button id="bigBtn" type="button">
+    <button type="button" data-part="non">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-      產生三讀大表
+      產生非營業三讀大表
+    </button>
+    <button type="button" data-part="biz">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+      產生營業三讀大表
     </button>
     <input type="file" id="bigFile" class="sr-only" accept=".xlsx">
     <button class="secondary" id="cmpBtn" type="button">比對人工表（.xlsx）</button>
@@ -1461,7 +1465,7 @@ async function handleSelectedFile(list) {
       chips.hidden = false;
     }
     $('dropzone').classList.add('loaded');
-    setLoadStatus('已載入 ' + fs.length + ' 個檔案（' + text.length.toLocaleString() + ' 字元），請按' + (document.body.dataset.tab === 'big' ? '下方「產生三讀大表」。' : '右側「自動擷取決議」。'));
+    setLoadStatus('已載入 ' + fs.length + ' 個檔案（' + text.length.toLocaleString() + ' 字元），請按' + (document.body.dataset.tab === 'big' ? '下方產生非營業或營業三讀大表。' : '右側「自動擷取決議」。'));
     updateStepper(false);
     updateExportPreview();
   } catch (err) {
@@ -2160,7 +2164,7 @@ const BIG_STYLES = '<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="htt
   '<fonts count="3"><font><sz val="12"/><name val="標楷體"/></font><font><b/><sz val="14"/><name val="標楷體"/></font><font><b/><sz val="12"/><name val="標楷體"/></font></fonts>' +
   '<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF2F2F2"/></patternFill></fill></fills>' +
   '<borders count="2"><border/><border><left style="thin"/><right style="thin"/><top style="thin"/><bottom style="thin"/></border></borders>' +
-  '<cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="9"><xf/>' +
+  '<cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="10"><xf/>' +
   '<xf fontId="1" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
   '<xf borderId="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
   '<xf borderId="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>' +
@@ -2168,7 +2172,8 @@ const BIG_STYLES = '<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="htt
   '<xf fontId="2" fillId="2" borderId="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>' +
   '<xf numFmtId="3" fontId="2" fillId="2" borderId="1" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>' +
   '<xf applyAlignment="1"><alignment horizontal="right"/></xf>' +
-  '<xf fontId="2" applyFont="1"/></cellXfs></styleSheet>';
+  '<xf fontId="2" applyFont="1"/>' +
+  '<xf borderId="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1" indent="1"/></xf></cellXfs></styleSheet>'; // 9：基金／事業名稱縮排一字
 
 // 工作表產生器：cells 為 [欄號, 值, 樣式]；值以「=」開頭為公式
 function bigSheetXml(rows, merges, widths, freezeRow) {
@@ -2212,9 +2217,9 @@ function bigDataSheet(title, groups, sections, { subs = BIG_SUBS, head = '基金
     rows.push([[1, '', 2], ...groups.flatMap((_, i) => subs.map((t, k) => [at(i, k), t, 2]))]);
     merges.push('A' + h + ':A' + (h + 1), ...groups.map((_, i) => colName(at(i, 0)) + h + ':' + colName(at(i, n - 1)) + h));
     const first = rows.length + 1;
-    const line = (label, s, val) => {
+    const line = (label, s, val, ls = s) => {
       const r = rows.length + 1;
-      rows.push([[1, label, s], ...groups.flatMap(([, key], i) => subs.map((_, k) => [at(i, k), val(r, key, i, k), s + 1]))]);
+      rows.push([[1, label, ls], ...groups.flatMap(([, key], i) => subs.map((_, k) => [at(i, k), val(r, key, i, k), s + 1]))]);
     };
     const fundVal = v => (r, key, i, k) => cells(v, { gi, L: (i2, k2) => colName(at(i2, k2)) + r, col: (i2, k2) => colName(at(i2, k2)), r }, key, i, k);
     for (const b of sec.blocks) {
@@ -2223,7 +2228,7 @@ function bigDataSheet(title, groups, sections, { subs = BIG_SUBS, head = '基金
         line(b.dept, 5, (r, key, i, k) => '=SUM(' + colName(at(i, k)) + a + ':' + colName(at(i, k)) + z + ')');
       }
       for (const it of b.items) {
-        line(it.label, 3, it.ref ? (r, key, i, k) => "='" + it.ref[0] + "'!" + colName(at(i, k)) + it.ref[1] : fundVal(it.f));
+        line(it.label, 3, it.ref ? (r, key, i, k) => "='" + it.ref[0] + "'!" + colName(at(i, k)) + it.ref[1] : fundVal(it.f), 9);
       }
     }
     const last = rows.length;
@@ -2238,7 +2243,8 @@ function bigDataSheet(title, groups, sections, { subs = BIG_SUBS, head = '基金
   return { xml: xmlStr, totals, at: (key, k) => colName(at(gi(key), k)), has: key => gi(key) >= 0 };
 }
 
-async function buildBigTable(funds, year) {
+// part：'non' 非營業（彙總表、作業基金、政事基金、校務基金）；'biz' 營業（簡版、詳細版）
+async function buildBigTable(funds, year, part) {
   const bySeq = (a, b) => (a[1].meta.seq ?? 1e9) - (b[1].meta.seq ?? 1e9);
   const all = [...funds].filter(([, f]) => f.meta?.type && f.meta.type !== '營業' && f.in).sort(bySeq);
   const bizAll = [...funds].filter(([, f]) => f.meta?.type === '營業').sort(bySeq);
@@ -2286,10 +2292,10 @@ async function buildBigTable(funds, year) {
   });
   const sum = bigSheetXml(rows, merges, [30, 16, 14, 16, 14, 14, 16], 0);
 
-  const sheets = all.length ? [['審查結果彙總表', sum], [S_BIZ, biz.xml], [S_GOV, gov.xml], [S_SCH, sch.xml]] : [];
+  const sheets = part === 'non' && all.length ? [['審查結果彙總表', sum], [S_BIZ, biz.xml], [S_GOV, gov.xml], [S_SCH, sch.xml]] : [];
 
   // 營業部分：詳細版存數字；簡版各格以公式引用詳細版同列（兩表列位相同）
-  if (bizAll.length) {
+  if (part === 'biz' && bizAll.some(([, f]) => f.in)) {
     const S_BD = '營業-詳細版';
     const secs = [{ name: '國營事業', blocks: blocksOf(bizAll, null, BIZ_DEPT_ORDER, bizName) }];
     const bizTitle = year + '年度中央政府總預算案附屬單位預算及綜計表（營業部分）立法院';
@@ -2306,6 +2312,7 @@ async function buildBigTable(funds, year) {
     });
     sheets.push(['營業-簡版', short.xml], [S_BD, detail.xml]);
   }
+  if (!sheets.length) throw Error('已載入的報告中沒有' + (part === 'biz' ? '營業' : '非營業') + '部分的審查數字');
   const ct = 'application/vnd.openxmlformats-officedocument.spreadsheetml';
   const blob = await zip([
     ['[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="' + ct + '.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="' + ct + '.styles+xml"/>' + sheets.map((_, i) => '<Override PartName="/xl/worksheets/sheet' + (i + 1) + '.xml" ContentType="' + ct + '.worksheet+xml"/>').join('') + '</Types>'],
@@ -2417,28 +2424,31 @@ const checkNote = (bad, held) =>
   (held.length ? '\n委員會保留、送院會處理（編列數已填，增減數為 0，請依朝野協商結果補正）（' + held.length + '）：' + held.join('、') : '') +
   (bad.length ? '\n請人工核對（' + bad.length + '）：' + bad.join('；') : '\n驗算：各基金收入−支出＝本期餘絀，全數相符。');
 
-$('bigBtn').onclick = async () => {
+document.querySelectorAll('[data-part]').forEach(btn => btn.addEventListener('click', async () => {
   if (busy) return;
+  const part = btn.dataset.part, label = part === 'biz' ? '營業' : '非營業';
   setBusy(true);
   try {
     const { funds, bad, held } = readAmounts();
     const year = $('year').value.trim() || '';
-    const { blob, count, schools, other, biz, bizNoData } = await buildBigTable(funds, year);
+    const { blob, count, schools, other, biz, bizNoData } = await buildBigTable(funds, year, part);
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = safeFilename(year || '未指定', '未指定') + '年度附屬單位預算立法院審查結果表-三讀大表.xlsx';
+    a.download = safeFilename(year || '未指定', '未指定') + '年度' + label + '部分立法院審查結果表-三讀大表.xlsx';
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-    bigStatus('已產生三讀大表：' + [count && '非營業 ' + count + ' 個基金（含校務基金 ' + schools + ' 校）', (biz || bizNoData.length) && '營業 ' + biz + ' 個事業'].filter(Boolean).join('；') + '。' +
-      (bizNoData.length ? '\n營業部分報告尚未列入審查數字（列出空白列）：' + bizNoData.join('、') : '') +
-      (other.length ? '\n未列入的基金類別：' + other.join('、') : '') + checkNote(bad, held));
+    // 檢核訊息只列本部分的基金／事業（訊息以「名稱：」或「名稱／」開頭）
+    const mine = m => (funds.get(m.split(/[：／]/)[0])?.meta?.type === '營業') === (part === 'biz');
+    bigStatus('已產生' + label + '三讀大表：' + (part === 'biz' ? biz + ' 個事業' : count + ' 個基金（含校務基金 ' + schools + ' 校）') + '。' +
+      (part === 'biz' && bizNoData.length ? '\n報告尚未列入審查數字（列出空白列）：' + bizNoData.join('、') : '') +
+      (part === 'non' && other.length ? '\n未列入的基金類別：' + other.join('、') : '') + checkNote(bad.filter(mine), held.filter(mine)));
   } catch (err) {
-    bigStatus('三讀大表產生失敗：' + err.message, true);
+    bigStatus(label + '三讀大表產生失敗：' + err.message, true);
     console.error(err);
   } finally {
     setBusy(false);
   }
-};
+}));
 $('cmpBtn').onclick = () => {
   if (busy) return;
   if (!text) { bigStatus('請先於步驟 1 載入附屬單位預算審查總報告。', true); return; }

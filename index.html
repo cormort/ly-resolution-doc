@@ -2038,16 +2038,17 @@ function toK(s) { // 「709億3,172萬5千元」→ 709317250（元）/1000
 function parseAmount(t) {
   t = t.replace(/\s/g, '');
   if (/^[^：]*：無列數/.test(t)) return { orig: 0, delta: 0 };
-  let m = t.match(new RegExp('^[^：]*：' + AMT_RE + '，?照列'));
+  let m = t.match(new RegExp('^[^：]*：(?:「[^」]*」)?' + AMT_RE + '，?照列'));
   if (m) return { orig: toK(m[1]), delta: 0 };
   const o = t.match(new RegExp('原列' + AMT_RE)), f = t.match(new RegExp('改列為?' + AMT_RE));
-  if (o && f) return { orig: toK(o[1]), delta: toK(f[1]) - toK(o[1]), alt: /配合.{0,20}總預算/.test(t) };
+  if (o && f) return { orig: toK(o[1]), delta: toK(f[1]) - toK(o[1]) }; // 報告內「配合總預算」減列亦屬委員會已處理數
   if (o && /無增減數/.test(t)) return { orig: toK(o[1]), delta: 0 };
+  if (o && /保留/.test(t)) return { orig: toK(o[1]), delta: 0, held: true }; // 委員會保留，送院會（朝野協商）處理
   return null;
 }
 
 function extractAmounts(src) {
-  const funds = new Map(), bad = [];
+  const funds = new Map(), bad = [], held = [];
   let fund = '', cur = null;
   const done = () => {
     if (!cur) return;
@@ -2057,6 +2058,7 @@ function extractAmounts(src) {
     else if (!(cur.key in f)) { // 首次出現為準（伍、新增決議段可能重複基金標題）
       if (cur.key === 'net' && /^本期短絀/.test(cur.text)) { v.orig = -v.orig; v.delta = -v.delta; }
       f[cur.key] = v;
+      if (v.held) held.push(cur.fund + '／' + cur.text.slice(0, cur.text.indexOf('：')));
     }
     cur = null;
   };
@@ -2069,7 +2071,7 @@ function extractAmounts(src) {
     }
     const body = l.replace(/^(?:\d+[.．]|[（(][一二三四五六七八九十]+[)）])\s*/, '');
     // 「減列：1.… 2.… 以上共計…改列為」：項目尚未出現結論前，阿拉伯數字子項仍屬本項
-    if (cur && /^\d+[.．]/.test(l) && !/照列|無列數|改列|無增減數/.test(cur.text)) { cur.text += l; continue; }
+    if (cur && /^\d+[.．]/.test(l) && !/照列|無列數|改列|無增減數|保留/.test(cur.text)) { cur.text += l; continue; }
     if (body !== l || /^\S+委員會$|^[甲乙丙丁戊己庚辛壬癸]、|^[壹貳參肆伍陸柒捌玖拾]、/.test(l)) {
       done();
       const k = fund && AMT_KEYS.find(([re]) => re.test(body));
@@ -2086,7 +2088,7 @@ function extractAmounts(src) {
     const d1 = d0 + f.in.delta - f.out.delta - f.net.delta;
     if (d0 || d1) bad.push(n + '：收入−支出≠本期餘絀（' + (d0 ? '編列數差 ' + d0 : '') + (d0 && d1 ? '，' : '') + (d1 ? '審查後差 ' + d1 : '') + ' 千元）');
   }
-  return { funds, bad };
+  return { funds, bad, held };
 }
 
 async function unzipEntries(buf) {
@@ -2120,7 +2122,7 @@ async function fillBigTable(file, funds) {
   const sst = sstXml ? [...P.parseFromString(dec.decode(sstXml), 'application/xml').getElementsByTagNameNS(NS, 'si')]
     .map(si => [...si.getElementsByTagNameNS(NS, 't')].filter(t => t.parentNode.localName !== 'rPh').map(t => t.textContent).join('')) : [];
   const used = new Set();
-  let cells = 0, alt = 0;
+  let cells = 0;
 
   for (const [path, bytes] of files) {
     if (!/^xl\/worksheets\/sheet\d+\.xml$/.test(path)) continue;
@@ -2147,8 +2149,7 @@ async function fillBigTable(file, funds) {
       for (const [key, n] of cols) {
         const v = funds.get(f)[key];
         if (!v) continue;
-        if (v.alt) alt++;
-        for (const [col, num] of [[n, v.orig], [n + (v.alt ? 2 : 1), v.delta]]) {
+        for (const [col, num] of [[n, v.orig], [n + 1, v.delta]]) {
           const ref = colName(col) + row.getAttribute('r');
           let c = byCol.get(col);
           if (!c) {
@@ -2177,7 +2178,7 @@ async function fillBigTable(file, funds) {
   files.set('xl/workbook.xml', enc.encode(dec.decode(files.get('xl/workbook.xml')).replace(/<calcPr(?![^>]*fullCalcOnLoad)/, '<calcPr fullCalcOnLoad="1"')));
 
   const blob = await zip([...files]);
-  return { blob, used, cells, alt };
+  return { blob, used, cells };
 }
 
 $('bigBtn').onclick = () => {
@@ -2193,9 +2194,9 @@ $('bigFile').onchange = async e => {
   const st = $('bigStatus');
   st.className = '';
   try {
-    const { funds, bad } = extractAmounts(text);
+    const { funds, bad, held } = extractAmounts(text);
     if (!funds.size) throw Error('來源中找不到基金的業務收支／基金來源用途數字（請載入附屬單位預算審查總報告）');
-    const { blob, used, cells, alt } = await fillBigTable(file, funds);
+    const { blob, used, cells } = await fillBigTable(file, funds);
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = file.name.replace(/\.xlsx$/i, '') + '_已填.xlsx';
@@ -2203,7 +2204,7 @@ $('bigFile').onchange = async e => {
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
     const miss = [...funds].filter(([k, f]) => f.in && !used.has(k)).map(([k]) => k); // 信託基金只有本期餘絀，不在大表
     st.textContent = '已填入 ' + used.size + ' 個基金（' + cells + ' 格）。' +
-      (alt ? '\n其中 ' + alt + ' 項為「配合總預算」增減，已填入「配合總預算增減數」欄。' : '') +
+      (held.length ? '\n委員會保留、送院會處理（已填編列數，增減數填 0，請依朝野協商結果補正）（' + held.length + '）：' + held.join('、') : '') +
       (miss.length ? '\n報告中有、大表找不到的基金（' + miss.length + '）：' + miss.join('、') : '') +
       (bad.length ? '\n請人工核對（' + bad.length + '）：' + bad.join('；') : '\n驗算：各基金收入−支出＝本期餘絀，全數相符。');
   } catch (err) {

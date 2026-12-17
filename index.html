@@ -767,7 +767,7 @@ body[data-tab="big"] #stepper{display:none}
     <h2 class="panel-title" id="secb-title"><span class="step-num">2</span>產生三讀大表</h2>
     <span class="panel-tag">附屬單位預算 營業及非營業部分</span>
   </div>
-  <p class="hint hint-top">依已載入的附屬單位預算審查總報告（可多選各委員會分冊）直接產生大表：各基金及國營事業「預算案編列數」「委員會（分組審查）增減(-)數」（千元），主管小計、合計、審查結果及彙總表均為公式。「配合總預算」「朝野協商」欄，以及營業部分「國庫現金增減資」「股息紅利」（報告未載）留空待填。亦可上傳人工表比對兩項數字。</p>
+  <p class="hint hint-top">依已載入的附屬單位預算審查總報告（可多選各委員會分冊）直接產生大表：各基金及國營事業「預算案編列數」「委員會（分組審查）增減(-)數」（千元），主管小計、合計、審查結果及彙總表均為公式。「配合總預算」「朝野協商」欄，以及營業部分「國庫現金增減資」「股息紅利」（報告未載）留空待填。亦可上傳人工表比對兩項數字：以人工表為底，不一致的儲存格標底色，並於各表最右側列出報告數與差異數（人工−報告）。</p>
   <div class="row">
     <button type="button" data-part="non">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
@@ -2325,24 +2325,73 @@ async function buildBigTable(funds, year, part) {
   return { blob, count: all.length, schools: schools.length, other, biz: bizAll.filter(([, f]) => f.in).length, bizNoData: bizAll.filter(([, f]) => !f.in).map(([n]) => n) };
 }
 
-// 讀人工大表：依表頭「預算案編列數」定位各組欄位，依 A 欄基金名稱取「編列數」「委員會增減數」（公式取快取值）
-async function readBigTable(file) {
+// 比對人工大表：以人工表為底，逐格比對「編列數」「委員會增減數」；不一致的儲存格填底色，
+// 並在每張表最右側加「比對差異（人工−報告）」欄寫出報告數與差異數。公式格取快取值。
+async function annotateBigTable(file, funds) {
   const files = await unzipEntries(await file.arrayBuffer());
-  const dec = new TextDecoder(), P = new DOMParser();
+  const dec = new TextDecoder(), P = new DOMParser(), S = new XMLSerializer();
   const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const parse = p => P.parseFromString(dec.decode(files.get(p)), 'application/xml');
   const sstXml = files.get('xl/sharedStrings.xml');
-  const sst = sstXml ? [...P.parseFromString(dec.decode(sstXml), 'application/xml').getElementsByTagNameNS(NS, 'si')]
+  const sst = sstXml ? [...parse('xl/sharedStrings.xml').getElementsByTagNameNS(NS, 'si')]
     .map(si => [...si.getElementsByTagNameNS(NS, 't')].filter(t => t.parentNode.localName !== 'rPh').map(t => t.textContent).join('')) : [];
-  const out = new Map();
-  for (const [path, bytes] of files) {
+
+  // 底色：不一致＝淺紅、報告無此基金＝淺黃；依原樣式複製一份加上底色
+  const styles = parse('xl/styles.xml');
+  const fillsEl = styles.getElementsByTagNameNS(NS, 'fills')[0];
+  const xfsEl = styles.getElementsByTagNameNS(NS, 'cellXfs')[0];
+  const addFill = rgb => {
+    const f = styles.createElementNS(NS, 'fill'), p = f.appendChild(styles.createElementNS(NS, 'patternFill'));
+    p.setAttribute('patternType', 'solid');
+    p.appendChild(styles.createElementNS(NS, 'fgColor')).setAttribute('rgb', rgb);
+    fillsEl.appendChild(f);
+    fillsEl.setAttribute('count', fillsEl.getElementsByTagNameNS(NS, 'fill').length);
+    return fillsEl.getElementsByTagNameNS(NS, 'fill').length - 1;
+  };
+  const FILL_DIFF = addFill('FFFFC7CE'), FILL_MISS = addFill('FFFFEB9C');
+  const xfs = [...xfsEl.getElementsByTagNameNS(NS, 'xf')], styleMemo = new Map();
+  const paint = (c, fillId) => {
+    const s = +(c.getAttribute('s') || 0), k = s + '|' + fillId;
+    if (!styleMemo.has(k)) {
+      const x = (xfs[s] || xfs[0]).cloneNode(true);
+      x.setAttribute('fillId', fillId);
+      x.setAttribute('applyFill', '1');
+      xfsEl.appendChild(x);
+      styleMemo.set(k, xfsEl.getElementsByTagNameNS(NS, 'xf').length - 1);
+      xfsEl.setAttribute('count', styleMemo.get(k) + 1);
+    }
+    c.setAttribute('s', styleMemo.get(k));
+  };
+
+  // 工作表名稱（訊息用）
+  const rels = new Map([...parse('xl/_rels/workbook.xml.rels').getElementsByTagName('Relationship')].map(r => [r.getAttribute('Id'), 'xl/' + r.getAttribute('Target').replace(/^\/?xl\//, '')]));
+  const sheetName = new Map([...parse('xl/workbook.xml').getElementsByTagNameNS(NS, 'sheet')]
+    .map(s => [rels.get(s.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id')), s.getAttribute('name')]));
+
+  const LABEL = { in: '收入／來源', out: '支出／用途', pay: '解繳公庫', cap: '固定資產', add: '增撥基金額' };
+  const fmt = n => n.toLocaleString();
+  const sign = n => (n > 0 ? '+' : '') + fmt(n);
+  // 名稱正規化：去括號附註、「股份有限公司」→「公司」，「中國輸出入銀行」↔「輸出入銀行」
+  const norm = n => n.replace(/[（(].*$/, '').replace(/股份有限公司$/, '公司').replace(/^中國(?=輸出入銀行)/, '');
+  const index = new Map([...funds].filter(([, f]) => f.meta?.type).map(([n]) => [norm(n), n]));
+  const diffs = [], onlyManual = new Set(), noData = new Set(), seen = new Set();
+  let blank = 0, cellsMarked = 0;
+
+  for (const [path] of files) {
     if (!/^xl\/worksheets\/sheet\d+\.xml$/.test(path)) continue;
-    const doc = P.parseFromString(dec.decode(bytes), 'application/xml');
+    const doc = parse(path);
     const raw = c => c?.getElementsByTagNameNS(NS, 'v')[0]?.textContent ?? '';
     const val = c => c?.getAttribute('t') === 's' ? sst[+raw(c)] ?? '' : c?.getAttribute('t') === 'inlineStr' ? c.textContent : raw(c);
     const num = c => (v => v === '' || isNaN(v) ? null : Math.round(+v))(raw(c));
+    const rows = [...doc.getElementsByTagNameNS(NS, 'row')];
+    const byColOf = row => new Map([...row.getElementsByTagNameNS(NS, 'c')].map(c => [colNum(c.getAttribute('r').replace(/\d+/, '')), c]));
+    // 差異欄放在有內容的最右欄之後
+    let maxCol = 0;
+    for (const row of rows) for (const [n, c] of byColOf(row)) if (raw(c) !== '' || c.getElementsByTagNameNS(NS, 'f').length || c.getElementsByTagNameNS(NS, 'is').length) maxCol = Math.max(maxCol, n);
+    const noteCol = maxCol + 1, notes = [];
     let cols = null, prev = null;
-    for (const row of doc.getElementsByTagNameNS(NS, 'row')) {
-      const byCol = new Map([...row.getElementsByTagNameNS(NS, 'c')].map(c => [colNum(c.getAttribute('r').replace(/\d+/, '')), c]));
+    for (const row of rows) {
+      const byCol = byColOf(row);
       const heads = [...byCol].filter(([, c]) => /預算案\s*編列數/.test(val(c)));
       if (heads.length) {
         cols = [];
@@ -2351,50 +2400,69 @@ async function readBigTable(file) {
           for (let k = n; k > 0 && !g; k--) g = (prev?.get(k) && val(prev.get(k))) || '';
           g = g.replace(/\s/g, '');
           const key = /解繳/.test(g) ? 'pay' : /固定資產/.test(g) ? 'cap' : /增撥/.test(g) ? 'add' : /賸餘|短絀|餘絀|淨利|淨損|增減資|股息/.test(g) ? '' : /收入|來源/.test(g) ? 'in' : /支出|用途/.test(g) ? 'out' : '';
-          // 營業簡版「立法院增減數」含協商，詳細版「分組審查增減數」才是委員會數：同名時以後者為準
+          // 只有「委員會／分組審查」增減欄才比；營業簡版「立法院增減數」含協商，不比
           if (key) cols.push([key, n, /委員會|分組/.test(val(byCol.get(n + 1)))]);
         }
+        if (!notes.length) notes.push([row, '比對差異（人工−報告）', true]);
       }
       prev = byCol;
-      const name = (val(byCol.get(1)) || val(byCol.get(2))).replace(/\s/g, ''); // 營業表名稱在 B 欄
+      const nameCell = byCol.get(1) && val(byCol.get(1)) ? byCol.get(1) : byCol.get(2);
+      const name = val(nameCell).replace(/\s/g, '');
       if (!cols || !name || /主管$|合計|名稱$/.test(name)) continue;
-      const rec = {};
-      for (const [key, n] of cols) rec[key] = { orig: num(byCol.get(n)), delta: num(byCol.get(n + 1)) ?? 0 };
-      if (!out.has(name) || cols[0]?.[2] && !out.get(name).pri) out.set(name, Object.defineProperty(rec, 'pri', { value: cols[0]?.[2] }));
+      const key = index.get(norm(name)) || index.get(name + '校務基金') || '';
+      if (key && !funds.get(key).in) { noData.add(name); continue; }
+      if (!key) { // 排除分類標題列、驗算列（如「sumif基金」）
+        if (/(基金|公司|銀行|廠)$/.test(norm(name)) && !/[A-Za-z、]|綜計/.test(name) && cols.some(([, n]) => num(byCol.get(n)) != null)) {
+          onlyManual.add(name);
+          paint(nameCell, FILL_MISS);
+          notes.push([row, '報告無此基金／事業']);
+        }
+        continue;
+      }
+      seen.add(key);
+      const f = funds.get(key), msg = [];
+      for (const [k, n, withDelta] of cols) {
+        const v = f[k] || { orig: 0, delta: 0 }; // 報告「無列數」或未列項目視為 0
+        const o = num(byCol.get(n));
+        if (o == null) { blank++; continue; } // 人工表尚未填寫
+        const checks = [['編列數', n, o, v.orig]];
+        if (withDelta) checks.push(['委員會增減', n + 1, num(byCol.get(n + 1)) ?? 0, v.delta]);
+        for (const [what, col, m, r] of checks) {
+          if (m === r) continue;
+          msg.push(LABEL[k] + what + '：報告 ' + fmt(r) + '，差 ' + sign(m - r));
+          let c = byCol.get(col);
+          if (!c) { // 空白格不存在時補上（依欄序插入）
+            c = doc.createElementNS(NS, 'c');
+            c.setAttribute('r', colName(col) + row.getAttribute('r'));
+            const next = [...byCol.keys()].filter(x => x > col).sort((a, b) => a - b)[0];
+            row.insertBefore(c, next ? byCol.get(next) : null);
+            byCol.set(col, c);
+          }
+          paint(c, FILL_DIFF);
+          cellsMarked++;
+        }
+      }
+      if (msg.length) {
+        notes.push([row, msg.join('；')]);
+        diffs.push((sheetName.get(path) || path) + '／' + name + '：' + msg.join('；'));
+      }
     }
+    if (!notes.some(x => !x[2])) continue; // 本表無差異：不加差異欄
+    for (const [row, t] of notes) {
+      const c = row.appendChild(doc.createElementNS(NS, 'c'));
+      c.setAttribute('r', colName(noteCol) + row.getAttribute('r'));
+      c.setAttribute('t', 'inlineStr');
+      c.appendChild(doc.createElementNS(NS, 'is')).appendChild(doc.createElementNS(NS, 't')).textContent = t;
+    }
+    files.set(path, enc.encode(S.serializeToString(doc)));
   }
-  return out;
-}
+  files.set('xl/styles.xml', enc.encode(S.serializeToString(styles)));
 
-function compareBigTable(funds, manual) {
-  const LABEL = { in: '收入／來源', out: '支出／用途', pay: '解繳公庫', cap: '固定資產', add: '增撥基金額' };
-  const fmt = n => n == null ? '（空白）' : n.toLocaleString();
-  const diffs = [], onlyManual = [], noData = [], seen = new Set();
-  // 名稱正規化：去括號附註、「股份有限公司」→「公司」，「中國輸出入銀行」↔「輸出入銀行」
-  const norm = n => n.replace(/[（(].*$/, '').replace(/股份有限公司$/, '公司').replace(/^中國(?=輸出入銀行)/, '');
-  const index = new Map([...funds].filter(([, f]) => f.meta?.type).map(([n]) => [norm(n), n]));
-  let blank = 0;
-  for (const [name, rec] of manual) {
-    const key = index.get(norm(name)) || index.get(name + '校務基金') || '';
-    if (key && !funds.get(key).in) { noData.push(name); continue; }
-    if (!key) { // 排除分類標題列、驗算列（如「sumif基金」）
-      if (/(基金|公司|銀行|廠)$/.test(norm(name)) && !/[A-Za-z、]|綜計/.test(name) && Object.values(rec).some(m => m.orig != null)) onlyManual.push(name);
-      continue;
-    }
-    seen.add(key);
-    const f = funds.get(key);
-    for (const [k, m] of Object.entries(rec)) {
-      const v = f[k] || { orig: 0, delta: 0 }; // 報告「無列數」或未列項目視為 0
-      if (m.orig == null) { blank++; continue; } // 人工表尚未填寫
-      if (m.orig !== v.orig) diffs.push(name + '／' + LABEL[k] + '編列數：人工 ' + fmt(m.orig) + '，報告 ' + fmt(v.orig));
-      if (m.delta !== v.delta) diffs.push(name + '／' + LABEL[k] + '委員會增減：人工 ' + fmt(m.delta) + '，報告 ' + fmt(v.delta));
-    }
-  }
   // 人工表只涵蓋營業或非營業其一時，另一部分不列為「人工表沒有」
   const part = n => funds.get(n).meta.type === '營業';
   const parts = new Set([...seen].map(part));
   const onlyReport = [...funds].filter(([n, f]) => f.meta?.type && f.in && !seen.has(n) && parts.has(part(n))).map(([n]) => n);
-  return { diffs, onlyManual, onlyReport, noData, blank, matched: seen.size };
+  return { blob: await zip([...files]), diffs, cellsMarked, onlyManual: [...onlyManual], onlyReport, noData: [...noData], blank, matched: seen.size };
 }
 
 function bigStatus(msg, isError = false) {
@@ -2462,9 +2530,19 @@ $('bigFile').onchange = async e => {
   try {
     if (/\.xls$/i.test(file.name)) throw Error('不支援舊版 .xls，請在 Excel「另存新檔」為 .xlsx 後再比對。');
     const { funds } = readAmounts();
-    const { diffs, onlyManual, onlyReport, noData, blank, matched } = compareBigTable(funds, await readBigTable(file));
+    const { blob, diffs, cellsMarked, onlyManual, onlyReport, noData, blank, matched } = await annotateBigTable(file, funds);
     if (!matched) throw Error('人工表中找不到與報告相同名稱的基金（請確認欄位表頭有「預算案編列數」）');
-    bigStatus('比對 ' + file.name + '：共 ' + matched + ' 個基金／事業，' + (diffs.length ? '差異 ' + diffs.length + ' 處：\n' + diffs.join('\n') : '編列數與委員會增減數全數相符。') +
+    const hasMarks = diffs.length || onlyManual.length;
+    if (hasMarks) {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = file.name.replace(/\.xlsx$/i, '') + '_比對結果.xlsx';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    }
+    bigStatus('比對 ' + file.name + '：共 ' + matched + ' 個基金／事業，' +
+      (diffs.length ? diffs.length + ' 列不一致（' + cellsMarked + ' 格）：\n' + diffs.join('\n') : '編列數與委員會增減數全數相符。') +
+      (hasMarks ? '\n已下載「' + file.name.replace(/\.xlsx$/i, '') + '_比對結果.xlsx」：不一致儲存格標淺紅底、報告無此基金標淺黃底，差異數寫在各表最右側「比對差異（人工−報告）」欄。' : '') +
       (blank ? '\n人工表編列數空白（未比對）' + blank + ' 格。' : '') +
       (noData.length ? '\n報告尚未列入審查數字（未比對）（' + noData.length + '）：' + noData.join('、') : '') +
       (onlyReport.length ? '\n報告有、人工表沒有（' + onlyReport.length + '）：' + onlyReport.join('、') : '') +

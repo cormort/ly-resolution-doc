@@ -743,6 +743,17 @@ label{cursor:pointer}
       </button>
     </div>
   </div>
+  <div class="export-footer">
+    <div class="export-meta">
+      <strong>三讀大表（非營業基金審查結果表）</strong>
+      <span class="hint" style="margin:0">選擇空白大表 .xlsx，依已載入的附屬單位預算審查總報告，於各基金列填入「預算案編列數」及「委員會增減(-)數」（千元）；原有公式與格式保留。</span>
+      <div id="bigStatus" role="status" aria-live="polite" style="white-space:pre-line;font-size:13px"></div>
+    </div>
+    <div class="export-cta">
+      <input type="file" id="bigFile" class="sr-only" accept=".xlsx">
+      <button id="bigBtn" type="button">填入三讀大表</button>
+    </div>
+  </div>
   <details class="export-notes">
     <summary>查看書表格式與分檔規則說明</summary>
     <p>書表格式與檔案格式可自由搭配：單位預算書表依「中央單位預算應編書表格式」（五）25 辦理情形報告表，附屬單位預算書表依附表35（含主管機關及基金名稱）；載入時依報告種類自動預選，可再更改。每個機關／基金一份表（Excel 為一張工作表）、辦理情形欄留空；通案決議適用所有單位，會自動帶入每份表及每個分檔。院會新增決議的項次標為「新增1」等。分檔時每個機關／基金（或主管部會）一個檔，打包成 ZIP。所有 PDF 解析及 Excel／Word 產製皆在本機瀏覽器離線完成。</p>
@@ -2013,6 +2024,196 @@ function tablesOf(rs) {
 
 const xlsxBytesOf = (rs, year, kind) => xlsxBytes(tablesOf(rs).map(([d, g, r]) => [g || d, r, d, kind]), year);
 const xlsxOf = (rs, year, kind) => xlsx(tablesOf(rs).map(([d, g, r]) => [g || d, r, d, kind]), year);
+
+// --- 三讀大表：依附屬單位預算審查總報告填入各基金「預算案編列數」「委員會增減(-)數」（千元） ---
+const AMT_KEYS = [[/^(業務總收入|基金來源)：/, 'in'], [/^(業務總支出|基金用途)：/, 'out'], [/^解繳公庫/, 'pay'], [/^固定資產建設改良擴充：/, 'cap'], [/^[國公]庫增撥基金額：/, 'add'], [/^本期(賸餘|短絀|餘絀)：/, 'net']];
+const AMT_RE = '(\\d[\\d,億萬千]*元?)';
+
+function toK(s) { // 「709億3,172萬5千元」→ 709317250（元）/1000
+  let y = 0;
+  for (const [, n, u] of s.replace(/,/g, '').matchAll(/(\d+)(億|萬|千)?/g)) y += n * ({ 億: 1e8, 萬: 1e4, 千: 1e3 }[u] || 1);
+  return Math.round(y / 1000);
+}
+
+function parseAmount(t) {
+  t = t.replace(/\s/g, '');
+  if (/^[^：]*：無列數/.test(t)) return { orig: 0, delta: 0 };
+  let m = t.match(new RegExp('^[^：]*：' + AMT_RE + '，?照列'));
+  if (m) return { orig: toK(m[1]), delta: 0 };
+  const o = t.match(new RegExp('原列' + AMT_RE)), f = t.match(new RegExp('改列為?' + AMT_RE));
+  if (o && f) return { orig: toK(o[1]), delta: toK(f[1]) - toK(o[1]), alt: /配合.{0,20}總預算/.test(t) };
+  if (o && /無增減數/.test(t)) return { orig: toK(o[1]), delta: 0 };
+  return null;
+}
+
+function extractAmounts(src) {
+  const funds = new Map(), bad = [];
+  let fund = '', cur = null;
+  const done = () => {
+    if (!cur) return;
+    const v = parseAmount(cur.text);
+    const f = funds.get(cur.fund) || funds.set(cur.fund, {}).get(cur.fund);
+    if (!v) bad.push(cur.fund + '：「' + cur.text.slice(0, 40) + '…」無法解析');
+    else if (!(cur.key in f)) { // 首次出現為準（伍、新增決議段可能重複基金標題）
+      if (cur.key === 'net' && /^本期短絀/.test(cur.text)) { v.orig = -v.orig; v.delta = -v.delta; }
+      f[cur.key] = v;
+    }
+    cur = null;
+  };
+  for (let l of src.replace(/\r/g, '').split('\n')) {
+    l = cleanCjkSpaces(l).trim();
+    if (!l || /^\d{1,4}$/.test(l) || /[·ꞏ]{3}/.test(l)) continue;
+    let m;
+    if ((m = l.match(/^[一二三四五六七八九十廿]+、(?:\S{2,6}基金[─—－-])?([^（(\s]+)$/)) && /(基金|儲金)$/.test(m[1])) {
+      done(); fund = m[1]; continue;
+    }
+    const body = l.replace(/^(?:\d+[.．]|[（(][一二三四五六七八九十]+[)）])\s*/, '');
+    // 「減列：1.… 2.… 以上共計…改列為」：項目尚未出現結論前，阿拉伯數字子項仍屬本項
+    if (cur && /^\d+[.．]/.test(l) && !/照列|無列數|改列|無增減數/.test(cur.text)) { cur.text += l; continue; }
+    if (body !== l || /^\S+委員會$|^[甲乙丙丁戊己庚辛壬癸]、|^[壹貳參肆伍陸柒捌玖拾]、/.test(l)) {
+      done();
+      const k = fund && AMT_KEYS.find(([re]) => re.test(body));
+      if (k) cur = { fund, key: k[1], text: body };
+      continue;
+    }
+    if (cur) cur.text += l;
+  }
+  done();
+  // 驗算：收入 − 支出 ＝ 本期賸餘（短絀為負），編列數與改列數各驗一次
+  for (const [n, f] of funds) {
+    if (!f.in || !f.out || !f.net) continue;
+    const d0 = f.in.orig - f.out.orig - f.net.orig;
+    const d1 = d0 + f.in.delta - f.out.delta - f.net.delta;
+    if (d0 || d1) bad.push(n + '：收入−支出≠本期餘絀（' + (d0 ? '編列數差 ' + d0 : '') + (d0 && d1 ? '，' : '') + (d1 ? '審查後差 ' + d1 : '') + ' 千元）');
+  }
+  return { funds, bad };
+}
+
+async function unzipEntries(buf) {
+  const u8 = new Uint8Array(buf), dv = new DataView(buf), dec = new TextDecoder();
+  let e = u8.length - 22;
+  while (e >= 0 && dv.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) throw Error('不是有效的 .xlsx 檔');
+  const files = new Map();
+  for (let i = 0, p = dv.getUint32(e + 16, true), n = dv.getUint16(e + 10, true); i < n; i++) {
+    const method = dv.getUint16(p + 10, true), size = dv.getUint32(p + 20, true);
+    const nl = dv.getUint16(p + 28, true), off = dv.getUint32(p + 42, true);
+    const name = dec.decode(u8.subarray(p + 46, p + 46 + nl));
+    const at = off + 30 + dv.getUint16(off + 26, true) + dv.getUint16(off + 28, true);
+    let data = u8.slice(at, at + size);
+    if (method === 8) data = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+    else if (method) throw Error('不支援的 ZIP 壓縮方式：' + name);
+    files.set(name, data);
+    p += 46 + nl + dv.getUint16(p + 30, true) + dv.getUint16(p + 32, true);
+  }
+  return files;
+}
+
+const colNum = s => [...s].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0);
+const colName = n => (n > 26 ? colName(Math.floor((n - 1) / 26)) : '') + String.fromCharCode(65 + (n - 1) % 26);
+
+async function fillBigTable(file, funds) {
+  const files = await unzipEntries(await file.arrayBuffer());
+  const dec = new TextDecoder(), P = new DOMParser();
+  const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const sstXml = files.get('xl/sharedStrings.xml');
+  const sst = sstXml ? [...P.parseFromString(dec.decode(sstXml), 'application/xml').getElementsByTagNameNS(NS, 'si')]
+    .map(si => [...si.getElementsByTagNameNS(NS, 't')].filter(t => t.parentNode.localName !== 'rPh').map(t => t.textContent).join('')) : [];
+  const used = new Set();
+  let cells = 0, alt = 0;
+
+  for (const [path, bytes] of files) {
+    if (!/^xl\/worksheets\/sheet\d+\.xml$/.test(path)) continue;
+    const doc = P.parseFromString(dec.decode(bytes), 'application/xml');
+    const val = c => c ? (c.getAttribute('t') === 's' ? sst[+c.getElementsByTagNameNS(NS, 'v')[0]?.textContent] : c.textContent) ?? '' : '';
+    let cols = null, prev = null, changed = false;
+    for (const row of doc.getElementsByTagNameNS(NS, 'row')) {
+      const byCol = new Map([...row.getElementsByTagNameNS(NS, 'c')].map(c => [colNum(c.getAttribute('r').replace(/\d+/, '')), c]));
+      const heads = [...byCol].filter(([, c]) => /預算案\s*編列數/.test(val(c)));
+      if (heads.length) { // 欄位表頭：上一列為群組標題（收入總額、基金用途…）
+        cols = [];
+        for (const [n] of heads) {
+          let g = '';
+          for (let k = n; k > 0 && !g; k--) g = (prev?.get(k) && val(prev.get(k))) || '';
+          const key = /解繳/.test(g) ? 'pay' : /固定資產/.test(g) ? 'cap' : /增撥/.test(g) ? 'add' : /賸餘|短絀|餘絀/.test(g) ? '' : /收入|來源/.test(g) ? 'in' : /支出|用途/.test(g) ? 'out' : '';
+          if (key) cols.push([key, n]);
+        }
+      }
+      prev = byCol;
+      const name = val(byCol.get(1)).replace(/\s/g, '');
+      const f = cols && name && (funds.get(name) ? name : funds.get(name + '校務基金') ? name + '校務基金' : '');
+      if (!f) continue;
+      used.add(f);
+      for (const [key, n] of cols) {
+        const v = funds.get(f)[key];
+        if (!v) continue;
+        if (v.alt) alt++;
+        for (const [col, num] of [[n, v.orig], [n + (v.alt ? 2 : 1), v.delta]]) {
+          const ref = colName(col) + row.getAttribute('r');
+          let c = byCol.get(col);
+          if (!c) {
+            c = doc.createElementNS(NS, 'c');
+            c.setAttribute('r', ref);
+            const next = [...byCol.keys()].filter(k => k > col).sort((a, b) => a - b)[0];
+            row.insertBefore(c, next ? byCol.get(next) : null);
+            byCol.set(col, c);
+          }
+          c.removeAttribute('t');
+          while (c.firstChild) c.removeChild(c.firstChild);
+          c.appendChild(doc.createElementNS(NS, 'v')).textContent = num;
+          cells++;
+          changed = true;
+        }
+      }
+    }
+    if (changed) files.set(path, enc.encode(new XMLSerializer().serializeToString(doc)));
+  }
+
+  // 改寫儲存格後移除 calcChain，並要求 Excel 開檔時重算公式
+  files.delete('xl/calcChain.xml');
+  const strip = (p, re) => files.has(p) && files.set(p, enc.encode(dec.decode(files.get(p)).replace(re, '')));
+  strip('[Content_Types].xml', /<Override[^>]*calcChain[^>]*\/>/);
+  strip('xl/_rels/workbook.xml.rels', /<Relationship[^>]*calcChain[^>]*\/>/);
+  files.set('xl/workbook.xml', enc.encode(dec.decode(files.get('xl/workbook.xml')).replace(/<calcPr(?![^>]*fullCalcOnLoad)/, '<calcPr fullCalcOnLoad="1"')));
+
+  const blob = await zip([...files]);
+  return { blob, used, cells, alt };
+}
+
+$('bigBtn').onclick = () => {
+  if (busy) return;
+  if (!text) { $('bigStatus').textContent = '請先於步驟 1 載入附屬單位預算審查總報告。'; return; }
+  $('bigFile').click();
+};
+$('bigFile').onchange = async e => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  setBusy(true);
+  const st = $('bigStatus');
+  st.className = '';
+  try {
+    const { funds, bad } = extractAmounts(text);
+    if (!funds.size) throw Error('來源中找不到基金的業務收支／基金來源用途數字（請載入附屬單位預算審查總報告）');
+    const { blob, used, cells, alt } = await fillBigTable(file, funds);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = file.name.replace(/\.xlsx$/i, '') + '_已填.xlsx';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    const miss = [...funds].filter(([k, f]) => f.in && !used.has(k)).map(([k]) => k); // 信託基金只有本期餘絀，不在大表
+    st.textContent = '已填入 ' + used.size + ' 個基金（' + cells + ' 格）。' +
+      (alt ? '\n其中 ' + alt + ' 項為「配合總預算」增減，已填入「配合總預算增減數」欄。' : '') +
+      (miss.length ? '\n報告中有、大表找不到的基金（' + miss.length + '）：' + miss.join('、') : '') +
+      (bad.length ? '\n請人工核對（' + bad.length + '）：' + bad.join('；') : '\n驗算：各基金收入−支出＝本期餘絀，全數相符。');
+  } catch (err) {
+    st.className = 'error';
+    st.textContent = '三讀大表產生失敗：' + err.message;
+    console.error(err);
+  } finally {
+    setBusy(false);
+  }
+};
 
 $('export').onclick = async () => {
   if (busy) return;
